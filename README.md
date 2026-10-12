@@ -28,16 +28,18 @@ Click a row for the full quarter-by-quarter table. The checklist (P R E C M) = c
 EPS beat >= 2%, positive cash flow, net margin >= 10%. Both tables load sorted by Buy Score, highest first.
 
 ## Hourly refresh
-`.github/workflows/refresh.yml` ticks every 10 minutes; a cheap check job rebuilds only when the live page is
-older than 50 minutes. (GitHub throttles scheduled workflows on free repos, so a plain hourly cron often fires
-only every 4-8 hours.) Pushes and the "Run workflow" button always rebuild.
+GitHub's built-in scheduler only fires every 3-7 hours on free repos, so the reliable trigger is an external
+hourly timer that calls the workflow. One-time setup (free, ~5 min):
 
-## Optional: TipRanks Smart Score via Perplexity
-TipRanks renders its score client-side, so it can't be scraped directly.
-`export PERPLEXITY_API_KEY=...` before `run` and it will be fetched (and used in the Consensus score).
+1. GitHub -> Settings -> Developer settings -> Fine-grained tokens -> Generate new token.
+   Repository access: only `stock-screener`. Permissions: **Actions: Read and write**. Expiry: 1 year.
+2. Create a free account at https://cron-job.org and add a job:
+   - URL: `https://api.github.com/repos/gunaas1993/stock-screener/actions/workflows/refresh.yml/dispatches`
+   - Schedule: every hour (e.g. minute 5)
+   - Request method: POST, expected status 204
+   - Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+     `X-GitHub-Api-Version: 2022-11-28`, `Content-Type: application/json`
+   - Body: `{"ref":"main","inputs":{"source":"timer"}}`
 
-## Data sources
-Yahoo Finance (`yfinance`), Zacks and Finviz pages (scraped politely, throttled; may break if the sites change),
-S&P 500 list from Wikipedia.
-
-Research tool only, not financial advice.
+The workflow skips the build if the live page is under 45 minutes old, so extra triggers are harmless.
+Pushes and the "Run workflow" button (source = manual) always rebuild.

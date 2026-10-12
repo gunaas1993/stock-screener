@@ -1,13 +1,18 @@
 name: Refresh dashboard
 
-# GitHub drops or delays many scheduled runs on free public repos (a plain hourly cron
-# often fires only every 4-8 hours). So we tick every 10 minutes, and a cheap "check" job
-# decides whether the live page is older than ~50 minutes. Only then do we do the real build.
-# Result: a refresh roughly every hour even when GitHub skips most ticks.
+# GitHub's own scheduler is unreliable on free repos: in practice it fires a scheduled workflow only
+# every 3-7 hours no matter what cron you write. So the primary trigger is an EXTERNAL hourly timer
+# (cron-job.org) calling the workflow_dispatch API with source="timer". The cron below is only a backup.
+# A cheap "check" job skips the build if the live page is already fresh, so duplicate triggers are harmless.
 on:
   schedule:
-    - cron: "*/10 * * * *"
-  workflow_dispatch: {}        # "Run workflow" button: always builds
+    - cron: "17 * * * *"       # backup only
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "timer = hourly external trigger (skips if page is fresh); manual = always rebuild"
+        default: "manual"
+        required: false
   push:
     branches: [main]           # every push: always builds
 
@@ -17,7 +22,7 @@ permissions:
   id-token: write
 
 env:
-  MAX_AGE_MINUTES: "50"
+  MAX_AGE_MINUTES: "45"
 
 jobs:
   check:
@@ -28,7 +33,7 @@ jobs:
     steps:
       - id: age
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ]; then
+          if [ "${{ github.event_name }}" != "schedule" ] && [ "${{ github.event.inputs.source }}" != "timer" ]; then
             echo "Manual/push run -> build"; echo "stale=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           url="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/?nocache=$(date +%s)"
