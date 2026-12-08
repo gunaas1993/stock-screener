@@ -10,7 +10,7 @@ import yfinance as yf
 
 from . import features, sources
 from .cache import cached
-from .config import MAG7, MIN_ANALYSTS, STAGE2_POOL, TOP_N
+from .config import MAG7, MIN_ANALYSTS, STAGE2_POOL, TOP_N, WATCHLIST
 from .scoring import score_frame
 from .universe import get_sp500
 
@@ -22,6 +22,28 @@ INFO_FIELDS = {
     "freeCashflow": "fcf", "marketCap": "mcap", "operatingMargins": "op_margin", "totalRevenue": "revenue",
     "fiftyTwoWeekHigh": "hi52", "fiftyTwoWeekLow": "lo52",
 }
+
+# Extra Yahoo fields kept (raw) for the deep-dive pages.
+RAW_INFO_KEYS = [
+    "longName", "shortName", "longBusinessSummary", "website", "fullTimeEmployees", "exchange", "fullExchangeName",
+    "currency", "marketState", "regularMarketPrice", "regularMarketChange", "regularMarketChangePercent",
+    "regularMarketPreviousClose", "regularMarketOpen", "regularMarketDayHigh", "regularMarketDayLow",
+    "regularMarketVolume", "averageVolume", "averageVolume10days", "preMarketPrice", "preMarketChangePercent",
+    "postMarketPrice", "postMarketChangePercent", "regularMarketTime",
+    "marketCap", "enterpriseValue", "trailingPE", "forwardPE", "trailingPegRatio", "pegRatio",
+    "priceToSalesTrailing12Months", "priceToBook", "enterpriseToEbitda", "enterpriseToRevenue",
+    "trailingEps", "forwardEps", "epsCurrentYear", "bookValue", "beta",
+    "grossMargins", "operatingMargins", "profitMargins", "ebitdaMargins", "returnOnEquity", "returnOnAssets",
+    "revenueGrowth", "earningsGrowth", "earningsQuarterlyGrowth", "totalRevenue", "ebitda", "netIncomeToCommon",
+    "freeCashflow", "operatingCashflow", "totalCash", "totalDebt", "debtToEquity", "currentRatio", "quickRatio",
+    "dividendYield", "dividendRate", "payoutRatio", "exDividendDate", "dividendDate", "fiveYearAvgDividendYield",
+    "sharesOutstanding", "floatShares", "shortPercentOfFloat", "shortRatio", "heldPercentInstitutions",
+    "heldPercentInsiders", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "fiftyDayAverage", "twoHundredDayAverage",
+    "allTimeHigh", "targetMeanPrice", "targetMedianPrice", "targetHighPrice", "targetLowPrice",
+    "numberOfAnalystOpinions", "recommendationMean", "recommendationKey", "averageAnalystRating",
+    "earningsTimestamp", "earningsTimestampStart", "earningsTimestampEnd", "isEarningsDateEstimate",
+    "earningsCallTimestampStart", "mostRecentQuarter", "lastFiscalYearEnd",
+]
 
 
 def _log(msg: str) -> None:
@@ -35,6 +57,7 @@ def _fetch_info(ticker: str) -> dict:
             if info and len(info) > 5:
                 row = {new: info.get(old) for old, new in INFO_FIELDS.items()}
                 row["ticker"] = ticker
+                row["_raw"] = {k: info.get(k) for k in RAW_INFO_KEYS if info.get(k) is not None}
                 return row
         except Exception:
             pass
@@ -58,17 +81,21 @@ def _parallel(fn, items, workers: int, label: str) -> list[dict]:
     return out
 
 
-def _stage1(universe: pd.DataFrame, refresh: bool) -> pd.DataFrame:
+def _stage1(universe: pd.DataFrame, refresh: bool, ctx: dict) -> pd.DataFrame:
     tickers = universe["ticker"].tolist()
 
     _log(f"Stage 1: fundamentals + analyst targets for {len(tickers)} stocks")
-    info = pd.DataFrame(cached("stage1_info", 6, lambda: _parallel(_fetch_info, tickers, 8, "info"), refresh))
+    rows = cached("stage1_info_v2", 6, lambda: _parallel(_fetch_info, tickers, 8, "info"), refresh)
+    ctx["info"] = {r["ticker"]: r.get("_raw") or {} for r in rows}
+    info = pd.DataFrame([{k: v for k, v in r.items() if k != "_raw"} for r in rows])
 
     _log("Stage 1: price history for momentum")
     def _prices():
         raw = yf.download(tickers + ["SPY"], period="2y", auto_adjust=True, progress=False, threads=True)
-        return raw["Close"]
-    px = cached("stage1_prices", 6, _prices, refresh)
+        return {f: raw[f] for f in ("Open", "High", "Low", "Close", "Volume") if f in raw}
+    ohlcv = cached("stage1_ohlcv", 6, _prices, refresh)
+    ctx["ohlcv"] = ohlcv
+    px = ohlcv["Close"]
     bench = px["SPY"]
     px = px.drop(columns=["SPY"]).dropna(how="all", axis=1)
     panel = features.price_feature_panel(px, bench)
@@ -95,12 +122,16 @@ def _stage1(universe: pd.DataFrame, refresh: bool) -> pd.DataFrame:
     return df
 
 
-def _stage2(df: pd.DataFrame, refresh: bool) -> pd.DataFrame:
+def _stage2(df: pd.DataFrame, refresh: bool, ctx: dict) -> pd.DataFrame:
     pool = df.sort_values("buy_score", ascending=False)
     pool = pool[pool["n_analysts"].fillna(0) >= 3].head(STAGE2_POOL)
-    tickers = sorted(set(pool["ticker"]) | set(MAG7))
+    watch = [t for t in WATCHLIST if t in set(df["ticker"])]
+    tickers = sorted(set(pool["ticker"]) | set(MAG7) | set(watch))
     _log(f"Stage 2: Zacks, Finviz, estimate revisions, upgrades, earnings surprises for {len(tickers)} leaders")
-    extra = pd.DataFrame(cached("stage2_extra", 6, lambda: _parallel(sources.enrich, tickers, 6, "enrich"), refresh))
+    rows = cached("stage2_extra_v2", 6, lambda: _parallel(sources.enrich, tickers, 6, "enrich"), refresh)
+    raw_keys = ("_ed", "_ud", "_inc", "_cf")
+    ctx["raw"] = {r["ticker"]: {k: r.get(k) for k in raw_keys} for r in rows}
+    extra = pd.DataFrame([{k: v for k, v in r.items() if k not in raw_keys} for r in rows])
     extra = extra[extra["ticker"].isin(tickers)]
 
     df = df.drop(columns=[c for c in extra.columns if c != "ticker" and c in df.columns]).merge(extra, on="ticker", how="left")
@@ -142,11 +173,13 @@ def _checklist(r: pd.Series) -> list:
     return [b(cheap), b(rev_ok), b(eps_ok), b(cash_ok), b(margin_ok)]
 
 
-def run(refresh: bool = False) -> pd.DataFrame:
+def run(refresh: bool = False) -> tuple[pd.DataFrame, dict]:
+    """Returns the scored universe and a context dict of raw data (prices, Yahoo info, statements) for deep dives."""
+    ctx: dict = {}
     universe = get_sp500()
-    df = _stage1(universe, refresh)
+    df = _stage1(universe, refresh, ctx)
     df = score_frame(df)           # preliminary score from Yahoo data only (all ~500)
-    df = _stage2(df, refresh)      # deep data for the leaders + Mag 7
+    df = _stage2(df, refresh, ctx) # deep data for the leaders + Mag 7 + watchlist
     df["target_avg"] = df.get("target_avg", df["target_mean"])
     df = score_frame(df)           # final score; stage-2 fields use fixed scales so ranks are unbiased
 
@@ -157,6 +190,7 @@ def run(refresh: bool = False) -> pd.DataFrame:
     df["section"] = np.where(df["is_mag7"], "MAG7", "OTHER")
     others = df[(df["section"] == "OTHER") & df["eligible"]].sort_values("buy_score", ascending=False).head(TOP_N)
     df["in_top"] = df["ticker"].isin(others["ticker"])
+    df["in_watch"] = df["ticker"].isin(WATCHLIST) & ~df["is_mag7"]
     df["score_rank"] = df["buy_score"].rank(ascending=False, method="min")
 
     # "Is it cheap?" -> forward P/E relative to the sector median (only profitable companies count).
@@ -166,4 +200,4 @@ def run(refresh: bool = False) -> pd.DataFrame:
     df["chk_pass"] = df["chk"].map(lambda c: sum(x for x in c if x))
     df["chk_total"] = df["chk"].map(lambda c: sum(1 for x in c if x is not None))
     _log(f"Done. {len(others)} stocks selected + {int(df['is_mag7'].sum())} Mag 7.")
-    return df
+    return df, ctx

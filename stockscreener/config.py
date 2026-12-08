@@ -109,3 +109,36 @@ LOWER_IS_BETTER = {"peg"}
 SIGNALS = [(72, "STRONG BUY"), (62, "BUY"), (52, "WATCH"), (0, "AVOID")]
 
 PERPLEXITY_API_KEY = os.environ.get("PERPLEXITY_API_KEY", "")
+
+# ----------------------------------------------------------------------------- Deep-dive pages
+# Every stock shown in the report (Mag 7 + top list) gets a full research page. Add any other S&P 500
+# tickers here to always get a page and a "Watchlist" section, e.g. WATCHLIST=AMD,AVGO,NFLX.
+WATCHLIST = [t.strip().upper() for t in (os.environ.get("WATCHLIST") or "AMD,AVGO,NFLX,ORCL,PLTR").split(",") if t.strip()]
+
+# Public URL of the deployed site. Used to reuse AI explanations from the previous build so each
+# past price move is only ever explained once (saves API cost). Empty -> only the local build is reused.
+SITE_URL = os.environ.get("SITE_URL", "").rstrip("/")
+if not SITE_URL and os.environ.get("GITHUB_REPOSITORY"):
+    _owner, _repo = os.environ["GITHUB_REPOSITORY"].split("/", 1)
+    SITE_URL = f"https://{_owner.lower()}.github.io/{_repo}"
+
+AI_MAX_NEW_EXPLANATIONS = int(os.environ.get("AI_MAX_NEW_EXPLANATIONS", "250"))  # per build, across all stocks
+
+BIG_MOVE_SIGMA = 2.0       # a day is a "big move" when |return| >= this many daily std devs ...
+BIG_MOVE_MIN_PCT = 0.025   # ... and at least 2.5%
+TIMELINE_DAYS = 180        # how far back the "why it moved" timeline goes (calendar days)
+
+# SPDR sector ETFs (GICS sector -> ETF). Semiconductors get their own ETF because they move as a group.
+SECTOR_ETF = {
+    "Information Technology": "XLK", "Health Care": "XLV", "Financials": "XLF", "Consumer Discretionary": "XLY",
+    "Communication Services": "XLC", "Industrials": "XLI", "Consumer Staples": "XLP", "Energy": "XLE",
+    "Utilities": "XLU", "Real Estate": "XLRE", "Materials": "XLB",
+}
+INDUSTRY_ETF = {"Semiconductors": "SMH", "Semiconductor Materials & Equipment": "SMH"}
+
+# Macro dashboard tickers (Yahoo symbols) -> label.
+MACRO_TICKERS = {
+    "^GSPC": "S&P 500", "^IXIC": "Nasdaq", "^DJI": "Dow", "^RUT": "Russell 2000", "^VIX": "VIX",
+    "^TNX": "10Y yield", "^FVX": "5Y yield", "^IRX": "3M T-bill", "DX-Y.NYB": "US dollar",
+    "CL=F": "Crude oil", "GC=F": "Gold", "BTC-USD": "Bitcoin",
+}

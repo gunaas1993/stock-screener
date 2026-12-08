@@ -3,3 +3,4 @@ data/
 output/*
 !output/backtest.md
 __pycache__/
+site/

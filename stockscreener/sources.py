@@ -104,7 +104,9 @@ def yahoo_extras(ticker: str) -> dict:
     except Exception:
         pass
     try:
-        out.update(features.analyst_action_stats(t.upgrades_downgrades))
+        ud = t.upgrades_downgrades
+        out["_ud"] = ud.head(60) if ud is not None else None
+        out.update(features.analyst_action_stats(ud))
     except Exception:
         pass
     try:
@@ -146,6 +148,7 @@ def yahoo_quarterly(ticker: str, ed: pd.DataFrame | None = None) -> dict:
         inc, cf = t.quarterly_income_stmt, t.quarterly_cashflow
     except Exception:
         return out
+    out["_inc"], out["_cf"] = inc, cf  # kept for the deep-dive page
     rev = _row(inc, ["Total Revenue", "Operating Revenue"])
     if rev is None:
         return out
@@ -237,7 +240,7 @@ def enrich(ticker: str) -> dict:
     """All stage-2 data for one ticker."""
     row: dict = {"ticker": ticker}
     extras = yahoo_extras(ticker)
-    ed = extras.pop("_ed", None)
+    ed = extras.get("_ed")
     row.update(extras)
     try:
         row.update(yahoo_quarterly(ticker, ed))

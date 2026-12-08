@@ -49,7 +49,7 @@ jobs:
     needs: check
     if: needs.check.outputs.stale == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     concurrency:
       group: pages
       cancel-in-progress: false
@@ -66,16 +66,18 @@ jobs:
 
       - run: pip install -r requirements.txt
 
-      - name: Build report (fresh data, no cache)
+      - name: Build site (fresh data, no cache)
         env:
-          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}   # optional; leave unset to skip TipRanks
+          # Optional. With a Perplexity key the build adds web-sourced explanations of big moves and a daily brief.
+          # Explanations of past days are copied from the live site, so each one is paid for only once.
+          PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+          WATCHLIST: ${{ vars.WATCHLIST }}   # optional repo variable, e.g. AMD,AVGO,NFLX (empty -> config.py default)
         run: python -m stockscreener run --refresh
 
       - name: Assemble site
         run: |
-          mkdir -p site
-          cp output/report.html site/index.html
-          cp output/ranked.csv site/ranked.csv
+          rm -rf site
+          cp -r output/site site
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
